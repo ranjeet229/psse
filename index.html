@@ -81,6 +81,7 @@
         display: flex;
         align-items: center;
         gap: 6px;
+        border: 1px solid transparent;
       }
 
       .btn:hover {
@@ -207,6 +208,25 @@
         border-radius: 8px;
         cursor: pointer;
       }
+      input[type="file"] {
+        display: none;
+      }
+
+      .text-overlay {
+        position: absolute;
+        cursor: move;
+        padding: 4px;
+        border: 2px dashed transparent;
+        user-select: none;
+      }
+
+      .text-overlay:hover {
+        border-color: #3f5efb;
+      }
+
+      .text-overlay.selected {
+        border-color: #3f5efb;
+      }
 
       @media (max-width: 768px) {
         .toolbar {
@@ -306,6 +326,9 @@
           <button class="btn btn-primary" id="downloadBtn" title="Download PNG">
             Download
           </button>
+          <button class="btn btn-secondary" id="uploadBtn" title="Upload from Storage">
+            Upload
+          </button>
           <button class="btn btn-secondary" id="newBtn" title="Load New Image">
             New Image
           </button>
@@ -318,10 +341,15 @@
           <p style="font-size: 14px; margin-top: 12px">
             Supports: PNG, JPG, GIF, WebP
           </p>
+          <button class="btn btn-primary" id="dropZoneUploadBtn" style="margin-top: 20px;">
+            Choose File
+          </button>
         </div>
         <canvas id="canvas" class="hidden"></canvas>
       </div>
     </div>
+
+    <input type="file" id="fileInput" accept="image/*" />
 
     <script>
       class ScreenshotEditor {
@@ -350,6 +378,10 @@
           this.tempCtx = this.tempCanvas.getContext("2d", {
             willReadFrequently: true,
           });
+
+          this.textElements = [];
+          this.selectedText = null;
+          this.isDraggingText = false;
 
           this.init();
         }
@@ -408,8 +440,17 @@
             .getElementById("downloadBtn")
             .addEventListener("click", () => this.downloadImage());
           document
+            .getElementById("uploadBtn")
+            .addEventListener("click", () => this.uploadImage());
+          document
+            .getElementById("dropZoneUploadBtn")
+            .addEventListener("click", () => this.uploadImage());
+          document
             .getElementById("newBtn")
             .addEventListener("click", () => this.loadNewImage());
+
+          const fileInput = document.getElementById("fileInput");
+          fileInput.addEventListener("change", (e) => this.handleFileSelect(e));
         }
 
         setupKeyboardShortcuts() {
@@ -445,6 +486,24 @@
           document
             .querySelector(`[data-tool="${tool}"]`)
             .classList.add("active");
+
+          if (tool !== "text") {
+            this.canvas.style.cursor = "crosshair";
+          } else {
+            this.canvas.style.cursor = "text";
+          }
+        }
+
+        uploadImage() {
+          document.getElementById("fileInput").click();
+        }
+
+        handleFileSelect(e) {
+          const file = e.target.files[0];
+          if (file && file.type.startsWith("image/")) {
+            this.loadImageFromBlob(file);
+          }
+          e.target.value = "";
         }
 
         handlePaste(e) {
@@ -519,8 +578,23 @@
         }
 
         startDrawing(e) {
-          this.isDrawing = true;
           const pos = this.getMousePos(e);
+
+          if (this.currentTool === "text") {
+            const clickedText = this.getTextAtPosition(pos.x, pos.y);
+            
+            if (clickedText) {
+              this.selectedText = clickedText;
+              this.isDraggingText = true;
+              this.textDragOffsetX = pos.x - clickedText.x;
+              this.textDragOffsetY = pos.y - clickedText.y;
+            } else {
+              this.addText(pos.x, pos.y);
+            }
+            return;
+          }
+
+          this.isDrawing = true;
           this.startX = pos.x;
           this.startY = pos.y;
           this.currentX = pos.x;
@@ -536,15 +610,21 @@
 
           if (this.currentTool === "blur" || this.currentTool === "pixelate") {
             this.applyBrushEffect(pos.x, pos.y);
-          } else if (this.currentTool === "text") {
-            this.addText(pos.x, pos.y);
           }
         }
 
         draw(e) {
+          const pos = this.getMousePos(e);
+
+          if (this.isDraggingText && this.selectedText) {
+            this.selectedText.x = pos.x - this.textDragOffsetX;
+            this.selectedText.y = pos.y - this.textDragOffsetY;
+            this.redrawCanvas();
+            return;
+          }
+
           if (!this.isDrawing) return;
 
-          const pos = this.getMousePos(e);
           this.currentX = pos.x;
           this.currentY = pos.y;
 
@@ -558,7 +638,14 @@
           }
         }
 
+
         stopDrawing() {
+          if (this.isDraggingText) {
+            this.isDraggingText = false;
+            this.saveState();
+            return;
+          }
+
           if (!this.isDrawing) return;
           this.isDrawing = false;
 
@@ -569,6 +656,49 @@
           }
 
           this.saveState();
+        }
+
+        getTextAtPosition(x, y) {
+          for (let i = this.textElements.length - 1; i >= 0; i--) {
+            const text = this.textElements[i];
+            this.ctx.font = `${text.size}px Arial`;
+            const metrics = this.ctx.measureText(text.content);
+            const width = metrics.width;
+            const height = text.size;
+
+            if (
+              x >= text.x &&
+              x <= text.x + width &&
+              y >= text.y - height &&
+              y <= text.y
+            ) {
+              return text;
+            }
+          }
+          return null;
+        }
+
+        deleteSelectedText() {
+          if (this.selectedText) {
+            const index = this.textElements.indexOf(this.selectedText);
+            if (index > -1) {
+              this.textElements.splice(index, 1);
+              this.selectedText = null;
+              this.redrawCanvas();
+              this.saveState();
+            }
+          }
+        }
+
+        redrawCanvas() {
+          this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+          this.ctx.drawImage(this.tempCanvas, 0, 0);
+
+          this.textElements.forEach((text) => {
+            this.ctx.font = `${text.size}px Arial`;
+            this.ctx.fillStyle = text.color;
+            this.ctx.fillText(text.content, text.x, text.y);
+          });
         }
 
         applyBrushEffect(x, y) {
@@ -741,9 +871,15 @@
         addText(x, y) {
           const text = prompt("Enter text:");
           if (text) {
-            this.ctx.font = `${this.brushSize}px Arial`;
-            this.ctx.fillStyle = this.color;
-            this.ctx.fillText(text, x, y);
+            const textObj = {
+              content: text,
+              x: x,
+              y: y,
+              size: this.brushSize,
+              color: this.color,
+            };
+            this.textElements.push(textObj);
+            this.redrawCanvas();
             this.saveState();
           }
           this.isDrawing = false;
